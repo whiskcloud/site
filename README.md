@@ -1,8 +1,8 @@
 <p align="center">
   <a href="https://whisk.run">
     <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/whisk-hosting/cli/raw/main/.github/whisk-wordmark-light-ink.svg">
-      <img alt="Whisk" src="https://github.com/whisk-hosting/cli/raw/main/.github/whisk-wordmark.svg" width="220">
+      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/whiskcloud/cli/raw/main/.github/whisk-wordmark-light-ink.svg">
+      <img alt="Whisk" src="https://github.com/whiskcloud/cli/raw/main/.github/whisk-wordmark.svg" width="220">
     </picture>
   </a>
 </p>
@@ -43,7 +43,7 @@ Give your coding agent (Claude Code, Codex, Cursor, Gemini CLI or any other) thi
 Or run it yourself:
 
 ```sh
-curl -fsSL https://github.com/Whisk-Hosting/cli/releases/latest/download/install.sh | sh     # Windows: irm https://github.com/Whisk-Hosting/cli/releases/latest/download/install.ps1 | iex
+curl -fsSL https://github.com/whiskcloud/cli/releases/latest/download/install.sh | sh     # Windows: irm https://github.com/whiskcloud/cli/releases/latest/download/install.ps1 | iex
 mkdir my-website && cd my-website
 whisk login
 whisk init --template site
@@ -80,7 +80,7 @@ needs about 300 MB of memory); the free app is too small for it.
   Brotli text, and pages cached at the edge for five minutes.
 - **Hosting handled by Whisk**: HTTPS, your own domain, nightly backups, logs and a move to
   another server by itself if one fails.
-- **Ready to sell later**: the editor is the same as the [Whisk shop](https://github.com/whisk-hosting/shop)'s,
+- **Ready to sell later**: the editor is the same as the [Whisk shop](https://github.com/whiskcloud/shop)'s,
   file for file, so a website that starts selling becomes a shop and keeps every page, menu and
   picture.
 
@@ -110,8 +110,8 @@ of blocks are changed in the code, by the agent.
 The agent installs the `whisk` CLI, describes the app in `whisk.yaml` and runs `whisk deploy`;
 Whisk supplies sign-in, a Postgres database, backups, storage, email, scheduled jobs and
 security, so the agent writes only the app. This website is one of its starting points, with the
-[shop](https://github.com/whisk-hosting/shop) and the starter apps in the
-[CLI](https://github.com/whisk-hosting/cli).
+[shop](https://github.com/whiskcloud/shop) and the starter apps in the
+[CLI](https://github.com/whiskcloud/cli).
 
 ## How it works
 
