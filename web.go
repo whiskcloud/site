@@ -3,11 +3,12 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
-	"time"
 )
 
 var fileTypes = map[string]string{
@@ -99,11 +100,15 @@ type Redirect struct {
 	Status int    `json:"status"`
 }
 
-func RedirectFor(list []Redirect, p, query string) (Redirect, bool) {
-	hit, ok := find(list, func(r Redirect) bool { return query != "" && r.From == p+"?"+query })
-	if !ok {
-		hit, ok = find(list, func(r Redirect) bool { return r.From == p })
+func redirectHit(list []Redirect, p, query string) (Redirect, bool) {
+	if hit, ok := find(list, func(r Redirect) bool { return query != "" && r.From == p+"?"+query }); ok {
+		return hit, true
 	}
+	return find(list, func(r Redirect) bool { return r.From == p })
+}
+
+func RedirectFor(list []Redirect, p, query string) (Redirect, bool) {
+	hit, ok := redirectHit(list, p, query)
 	switch {
 	case !ok:
 		return Redirect{}, false
@@ -137,21 +142,26 @@ func IsSitemap(aliases []string, p string) bool {
 	return p == "/sitemap.xml" || some(aliases, func(a string) bool { return a == p })
 }
 
-func FormFields(contentType string, body []byte) (map[string]any, bool) {
+func formFields(contentType string, body []byte, q url.Values, err error) (map[string]any, bool) {
 	if strings.Contains(contentType, "application/json") {
-		var out map[string]any
-		if json.Unmarshal(body, &out) != nil || out == nil {
-			return nil, false
-		}
-		return out, true
+		return jsonFields(body)
 	}
-	q, err := url.ParseQuery(string(body))
 	if err != nil {
 		return nil, false
 	}
-	out := make(map[string]any, len(q))
-	for k, v := range q {
-		out[k] = v[0]
+	return maps.Collect(func(yield func(string, any) bool) {
+		for _, k := range slices.Sorted(maps.Keys(q)) {
+			if !yield(k, q[k][0]) {
+				return
+			}
+		}
+	}), true
+}
+
+func jsonFields(body []byte) (map[string]any, bool) {
+	var out map[string]any
+	if json.Unmarshal(body, &out) != nil || out == nil {
+		return nil, false
 	}
 	return out, true
 }
@@ -165,15 +175,24 @@ func AnyFilled(fields map[string]any) bool {
 	return false
 }
 
-func FormReturn(referer, name string) string {
-	fallback := "/?sent=" + url.QueryEscape(name)
-	u, err := url.Parse(referer)
-	if referer == "" || err != nil || strings.HasPrefix(u.Path, "//") || u.Path == "" {
-		return fallback
+func sentNowhere(name string) string { return "/?sent=" + url.QueryEscape(name) }
+
+func formReturn(referer, path string, q url.Values, name string) string {
+	if referer == "" || strings.HasPrefix(path, "//") || path == "" {
+		return sentNowhere(name)
 	}
-	q := u.Query()
-	q.Set("sent", name)
-	return u.Path + "?" + q.Encode()
+	return path + "?" + marked(q, name).Encode()
+}
+
+func marked(q url.Values, name string) url.Values {
+	return maps.Collect(func(yield func(string, []string) bool) {
+		for _, k := range slices.Sorted(maps.Keys(q)) {
+			if !yield(k, q[k]) {
+				return
+			}
+		}
+		yield("sent", []string{name})
+	})
 }
 
 func ErrorBody(code, message, fix string) []byte {
@@ -186,18 +205,19 @@ type SitemapEntry struct {
 	Updated string
 }
 
-func SitemapXML(origin string, entries []SitemapEntry) string {
+func sitemapXML(origin string, entries []SitemapEntry) string {
 	lines := mapOf(entries, func(e SitemapEntry) string {
-		mod := ""
-		if t, err := time.Parse(time.RFC3339Nano, e.Updated); err == nil {
-			mod = "<lastmod>" + t.UTC().Format("2006-01-02T15:04:05.000Z") + "</lastmod>"
-		}
-		return "<url><loc>" + xmlEscape(origin+e.Path) + "</loc>" + mod + "</url>"
+		return "<url><loc>" + xmlEscape(origin+e.Path) + "</loc>" + e.Updated + "</url>"
 	})
-	return strings.Join(append(append([]string{`<?xml version="1.0" encoding="UTF-8"?>`, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`}, lines...), "</urlset>", ""), "\n")
+	return strings.Join(slices.Concat([]string{`<?xml version="1.0" encoding="UTF-8"?>`, `<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`}, lines, []string{"</urlset>", ""}), "\n")
 }
 
-var xmlEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;").Replace
+func xmlEscape(s string) string {
+	amp := strings.ReplaceAll(s, "&", "&amp;")
+	lt := strings.ReplaceAll(amp, "<", "&lt;")
+	gt := strings.ReplaceAll(lt, ">", "&gt;")
+	return strings.ReplaceAll(gt, `"`, "&quot;")
+}
 
 func LocalPath(p string) string {
 	if !strings.HasPrefix(p, "/") || strings.HasPrefix(p, "//") || strings.ContainsAny(p, "\\\r\n") {

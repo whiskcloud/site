@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
-	"strconv"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -105,15 +106,16 @@ type Kept struct {
 }
 
 func (k Kept) Keep(key string, body []byte, now time.Time) Kept {
-	order := append(filter(k.order, func(s string) bool { return s != key }), key)
-	if len(order) > keptLimit {
-		order = order[len(order)-keptLimit:]
-	}
-	answers := make(map[string]kept, len(order))
-	for _, o := range order {
-		answers[o] = k.answers[o]
-	}
-	answers[key] = kept{body: body, at: now}
+	all := slices.Concat(filter(k.order, func(s string) bool { return s != key }), []string{key})
+	order := all[max(0, len(all)-keptLimit):]
+	answers := maps.Collect(func(yield func(string, kept) bool) {
+		for _, o := range order {
+			if !yield(o, k.answers[o]) {
+				return
+			}
+		}
+		yield(key, kept{body: body, at: now})
+	})
 	return Kept{answers: answers, order: order}
 }
 
@@ -139,16 +141,7 @@ func DraftsVia(base string, atSite bool, key string, a Asker) (to string, header
 	case !a.Preview:
 		return base, nil, true
 	case !atSite:
-		h := map[string]string{}
-		for _, k := range identityHeaders {
-			if v := a.Identity[k]; v != "" {
-				h[k] = v
-			}
-		}
-		if key != "" {
-			h[strings.ToLower(contentKeyHeader)] = key
-		}
-		return base, h, true
+		return base, draftHeaders(key, a.Identity), true
 	}
 	host := a.Identity["host"]
 	if host == "" || strings.ContainsAny(host, "/@?#\\ ") {
@@ -157,130 +150,73 @@ func DraftsVia(base string, atSite bool, key string, a Asker) (to string, header
 	return "https://" + host, pick(a.Identity["cookie"] != "", map[string]string{"cookie": a.Identity["cookie"]}, map[string]string{}), true
 }
 
-func NewHTTPContent(base string, atSite bool, key string) *HTTPContent {
-	c := &HTTPContent{Base: strings.TrimSuffix(base, "/"), DraftsAtSite: atSite, Key: key, Client: &http.Client{Timeout: 5 * time.Second}, Now: time.Now}
-	c.kept.Store(&Kept{})
-	return c
-}
-
-func (c *HTTPContent) ask(ctx context.Context, a Asker, p string, q url.Values, into any) error {
-	if a.Preview {
-		q.Set("draft", "true")
-	}
-	base, headers, ok := DraftsVia(c.Base, c.DraftsAtSite, c.Key, a)
-	if !ok {
-		return errors.New("a draft was asked for with no site address to ask it at")
-	}
-	u := base + "/cms/api/" + p + "?" + q.Encode()
-	now := c.Now()
-	if body, ok := c.kept.Load().Within(u, now, fresh); ok && !a.Preview {
-		return json.Unmarshal(body, into)
-	}
-	body, err := c.fetch(ctx, headers, u)
-	if err != nil {
-		if old, ok := c.kept.Load().Within(u, now, stale); ok && !a.Preview {
-			return json.Unmarshal(old, into)
-		}
-		return err
-	}
-	if !a.Preview {
-		for {
-			was := c.kept.Load()
-			next := was.Keep(u, body, now)
-			if c.kept.CompareAndSwap(was, &next) {
-				break
+func draftHeaders(key string, identity map[string]string) map[string]string {
+	return maps.Collect(func(yield func(string, string) bool) {
+		for _, k := range identityHeaders {
+			if v := identity[k]; v != "" && !yield(k, v) {
+				return
 			}
 		}
-	}
-	return json.Unmarshal(body, into)
+		if key != "" {
+			yield(strings.ToLower(contentKeyHeader), key)
+		}
+	})
 }
 
-func (c *HTTPContent) fetch(ctx context.Context, headers map[string]string, u string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("accept", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-	res, err := c.Client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("the content engine answered %d", res.StatusCode)
-	}
-	var raw json.RawMessage
-	if err := json.NewDecoder(res.Body).Decode(&raw); err != nil {
-		return nil, err
-	}
-	return raw, nil
+type question struct {
+	url     string
+	headers map[string]string
 }
+
+func questionFor(base string, atSite bool, key string, a Asker, p string, q url.Values) (question, error) {
+	asked := drafted(q, a.Preview)
+	to, headers, ok := DraftsVia(base, atSite, key, a)
+	if !ok {
+		return question{}, errors.New("a draft was asked for with no site address to ask it at")
+	}
+	return question{url: to + "/cms/api/" + p + "?" + asked.Encode(), headers: headers}, nil
+}
+
+func drafted(q url.Values, preview bool) url.Values {
+	if !preview {
+		return q
+	}
+	return maps.Collect(func(yield func(string, []string) bool) {
+		for _, k := range slices.Sorted(maps.Keys(q)) {
+			if !yield(k, q[k]) {
+				return
+			}
+		}
+		yield("draft", []string{"true"})
+	})
+}
+
+func (k Kept) published(key string, now time.Time, age time.Duration, preview bool) ([]byte, bool) {
+	body, ok := k.Within(key, now, age)
+	return body, ok && !preview
+}
+
+func answered(status int) error {
+	if status != http.StatusOK {
+		return fmt.Errorf("the content engine answered %d", status)
+	}
+	return nil
+}
+
+func decode[T any](body []byte, err error) (T, error) {
+	var v T
+	if err != nil {
+		return v, err
+	}
+	failed := json.Unmarshal(body, &v)
+	return v, failed
+}
+
+func lastPage(n int, more bool) bool { return !more || n >= 50 }
 
 type list[T any] struct {
 	Docs        []T  `json:"docs"`
 	HasNextPage bool `json:"hasNextPage"`
-}
-
-func (c *HTTPContent) pagesAt(ctx context.Context, a Asker, p string) (ContentPage, bool, error) {
-	var got list[ContentPage]
-	err := c.ask(ctx, a, "pages", url.Values{"where[path][equals]": {p}, "depth": {"2"}, "limit": {"10"}}, &got)
-	if err != nil {
-		return ContentPage{}, false, err
-	}
-	page, ok := ForSite(got.Docs, a.Market)
-	return page, ok, nil
-}
-
-func (c *HTTPContent) PageAt(ctx context.Context, a Asker, p string) (ContentPage, bool, error) {
-	page, ok, err := c.pagesAt(ctx, a, p)
-	if ok || err != nil {
-		return page, ok, err
-	}
-	if enc, differs := EncodedForm(p); differs {
-		return c.pagesAt(ctx, a, enc)
-	}
-	return ContentPage{}, false, nil
-}
-
-func (c *HTTPContent) Menus(ctx context.Context, a Asker) Menus {
-	var m Menus
-	if c.ask(ctx, a, "globals/menus", url.Values{"depth": {"0"}}, &m) != nil {
-		return Menus{}
-	}
-	return m
-}
-
-func (c *HTTPContent) Listed(ctx context.Context, a Asker) ([]ContentPage, error) {
-	var all []ContentPage
-	for n := 1; n <= 50; n++ {
-		var got list[ContentPage]
-		q := url.Values{"select[path]": {"true"}, "select[noindex]": {"true"}, "select[market]": {"true"}, "select[updatedAt]": {"true"},
-			"depth": {"0"}, "limit": {"200"}, "page": {strconv.Itoa(n)}, "sort": {"path"}}
-		if err := c.ask(ctx, a, "pages", q, &got); err != nil {
-			return nil, err
-		}
-		all = append(all, got.Docs...)
-		if !got.HasNextPage {
-			break
-		}
-	}
-	return ListedForSite(all, a.Market), nil
-}
-
-func (c *HTTPContent) ProductPage(ctx context.Context, a Asker, handle string) (ProductPage, bool, error) {
-	var got list[ProductPage]
-	if err := c.ask(ctx, a, "product-pages", url.Values{"where[handle][equals]": {handle}, "depth": {"2"}, "limit": {"1"}}, &got); err != nil {
-		return ProductPage{}, false, err
-	}
-	if len(got.Docs) == 0 {
-		return ProductPage{}, false, nil
-	}
-	return got.Docs[0], true, nil
 }
 
 func ForSite(docs []ContentPage, market string) (ContentPage, bool) {
@@ -292,13 +228,10 @@ func ForSite(docs []ContentPage, market string) (ContentPage, bool) {
 
 func ListedForSite(docs []ContentPage, market string) []ContentPage {
 	paths := uniq(mapOf(docs, func(d ContentPage) string { return d.Path }))
-	out := []ContentPage{}
-	for _, p := range paths {
-		if d, ok := ForSite(filter(docs, func(d ContentPage) bool { return d.Path == p }), market); ok && !d.Noindex {
-			out = append(out, d)
-		}
-	}
-	return out
+	return keepMap(paths, func(p string) (ContentPage, bool) {
+		d, ok := ForSite(filter(docs, func(d ContentPage) bool { return d.Path == p }), market)
+		return d, ok && !d.Noindex
+	})
 }
 
 func OtherForm(p string) (string, bool) {
@@ -325,3 +258,5 @@ func PageTitle(p ContentPage, site string) string {
 	}
 	return p.Title + " | " + site
 }
+
+func anyDoc[T any](T) bool { return true }

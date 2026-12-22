@@ -1,12 +1,12 @@
 package main
 
 import (
-	"bytes"
 	"fmt"
 	"html/template"
-	"io/fs"
+	"maps"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -15,49 +15,18 @@ type Theme struct {
 	css  template.CSS
 }
 
-func LoadTheme(fsys fs.FS, css string, extra template.FuncMap) (Theme, error) {
-	var t *template.Template
-	draw := func(name string, data any) (template.HTML, error) {
-		if t.Lookup(name) == nil {
-			return "", nil
-		}
-		var b bytes.Buffer
-		if err := t.ExecuteTemplate(&b, name, data); err != nil {
-			return "", err
-		}
-		// doctor: allow W097
-		return template.HTML(b.String()), nil //nolint:gosec
-	}
-	t = template.New("theme").Funcs(Funcs(draw)).Funcs(extra).Option("missingkey=zero")
-	var files []string
-	for _, pattern := range []string{"*.html", "blocks/*.html", "parts/*.html", "pages/*.html"} {
-		found, err := fs.Glob(fsys, pattern)
-		if err != nil {
-			return Theme{}, err
-		}
-		files = append(files, found...)
-	}
-	for _, f := range files {
-		src, err := fs.ReadFile(fsys, f)
-		if err != nil {
-			return Theme{}, err
-		}
-		if _, err := t.New(strings.TrimSuffix(f, ".html")).Parse(string(src)); err != nil {
-			return Theme{}, fmt.Errorf("%s: %w", f, err)
-		}
-	}
-	sheet, _ := fs.ReadFile(fsys, css)
-	return Theme{tmpl: t, css: template.CSS(sheet)}, nil //nolint:gosec
-}
-
 func (th Theme) CSS() template.CSS { return th.css }
 
-func (th Theme) Render(name string, data any) ([]byte, error) {
-	var b bytes.Buffer
-	if err := th.tmpl.ExecuteTemplate(&b, name, data); err != nil {
-		return nil, err
+type globbed struct {
+	names []string
+	err   error
+}
+
+func matched(found []globbed) ([]string, error) {
+	if failed, ok := find(found, func(g globbed) bool { return g.err != nil }); ok {
+		return nil, failed.err
 	}
-	return b.Bytes(), nil
+	return slices.Concat(mapOf(found, func(g globbed) []string { return g.names })...), nil
 }
 
 type BlockData struct {
@@ -91,11 +60,7 @@ func Funcs(draw func(name string, data any) (template.HTML, error)) template.Fun
 			if len(kv)%2 != 0 {
 				return nil, fmt.Errorf("dict takes pairs")
 			}
-			out := make(map[string]any, len(kv)/2)
-			for i := 0; i < len(kv); i += 2 {
-				out[str(kv[i])] = kv[i+1]
-			}
-			return out, nil
+			return pairs(kv), nil
 		},
 		"media":     AsMedia,
 		"picture":   Picture,
@@ -118,6 +83,16 @@ func Funcs(draw func(name string, data any) (template.HTML, error)) template.Fun
 		"cells": Cells,
 		"add":   func(a, b int) int { return a + b },
 	}
+}
+
+func pairs(kv []any) map[string]any {
+	return maps.Collect(func(yield func(string, any) bool) {
+		for i := range len(kv) / 2 {
+			if !yield(str(kv[2*i]), kv[2*i+1]) {
+				return
+			}
+		}
+	})
 }
 
 type Video struct {
@@ -209,23 +184,15 @@ func Picture(u string, width int) Pic {
 		return Pic{Src: u}
 	}
 	base, _, _ := strings.Cut(u[at:], "?")
-	sized := func(w int) string { return fmt.Sprintf("%s?w=%d&format=auto", base, w) }
-	ws := uniq(append(filter(widths, func(w int) bool { return w < width*2 }), width, width*2))
-	sortInts(ws)
+	ws := slices.Sorted(slices.Values(uniq(slices.Concat(filter(widths, func(w int) bool { return w < width*2 }), []int{width, width * 2}))))
 	return Pic{
-		Src:    sized(width),
-		Srcset: strings.Join(mapOf(ws, func(w int) string { return fmt.Sprintf("%s %dw", sized(w), w) }), ", "),
+		Src:    sized(base, width),
+		Srcset: strings.Join(mapOf(ws, func(w int) string { return fmt.Sprintf("%s %dw", sized(base, w), w) }), ", "),
 		Sizes:  fmt.Sprintf("%dpx", width),
 	}
 }
 
-func sortInts(xs []int) {
-	for i := 1; i < len(xs); i++ {
-		for j := i; j > 0 && xs[j] < xs[j-1]; j-- {
-			xs[j], xs[j-1] = xs[j-1], xs[j]
-		}
-	}
-}
+func sized(base string, w int) string { return fmt.Sprintf("%s?w=%d&format=auto", base, w) }
 
 func ScaledHeight(m Media, width int) int {
 	if m.Width == 0 || m.Height == 0 {
@@ -248,19 +215,23 @@ func Tel(v any) template.URL {
 	return template.URL("tel:" + keep) //nolint:gosec
 }
 
-func Img(v any, width int, eager bool, class, sizes string) template.HTML {
-	m := AsMedia(v)
-	if s, ok := v.(string); ok {
-		m = Media{URL: s}
-	}
+func imgAttrs(v any, width int, eager bool, class, sizes string) ImgAttrs {
+	m := mediaAt(v)
 	pic := Picture(m.URL, width)
 	if pic.Src == "" {
-		return ""
+		return ImgAttrs{}
 	}
-	return ImgTag(ImgAttrs{
+	return ImgAttrs{
 		Class: class, Src: pic.Src, Srcset: pic.Srcset, Sizes: pick(sizes != "", sizes, pic.Sizes), Alt: m.Alt,
 		Width: width, Height: ScaledHeight(m, width), Loading: pick(eager, "eager", "lazy"), Priority: pick(eager, "high", "auto"),
-	})
+	}
+}
+
+func mediaAt(v any) Media {
+	if s, ok := v.(string); ok {
+		return Media{URL: s}
+	}
+	return AsMedia(v)
 }
 
 type ImgAttrs struct {
@@ -273,14 +244,10 @@ var imgTag = template.Must(template.New("img").Parse(`<img{{with .Class}} class=
 	`{{with .Srcset}} srcset="{{.}}"{{end}}{{with .Sizes}} sizes="{{.}}"{{end}} alt="{{.Alt}}" width="{{.Width}}"` +
 	`{{with .Height}} height="{{.}}"{{end}} loading="{{.Loading}}" decoding="async" fetchpriority="{{.Priority}}">`))
 
-func ImgTag(a ImgAttrs) template.HTML {
-	if a.Src == "" {
-		return ""
-	}
-	var b bytes.Buffer
-	if imgTag.Execute(&b, a) != nil {
+func imgMarkup(src, drawn string, err error) template.HTML {
+	if src == "" || err != nil {
 		return ""
 	}
 	// doctor: allow W097
-	return template.HTML(b.String()) //nolint:gosec
+	return template.HTML(drawn) //nolint:gosec
 }

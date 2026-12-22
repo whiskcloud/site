@@ -24,23 +24,28 @@ type View struct {
 	CSS         template.CSS
 }
 
-func PageView(name, origin string, req Request, menus Menus, p ContentPage, found, preview bool, year int) View {
+func viewOf(name, origin, path, sent string, menus Menus, p ContentPage, found, preview bool, year int) View {
 	site := pick(strings.TrimSpace(menus.Name) != "", strings.TrimSpace(menus.Name), name)
-	v := View{Name: site, Menus: menus, Page: p, Preview: preview, Year: year, Status: http.StatusOK, Canonical: origin + req.Path, Sent: sentOf(req.Query)}
+	v := View{Name: site, Menus: menus, Page: p, Preview: preview, Year: year, Status: http.StatusOK, Canonical: origin + path, Sent: sent}
 	if !found {
-		v.Status, v.Title, v.Noindex = http.StatusNotFound, "Not found | "+site, true
-		return v
+		return missing(v, site)
 	}
-	v.Title = PageTitle(p, site)
-	v.Description = p.Description
-	v.Image = AsMedia(p.Image).URL
-	v.Noindex = p.Noindex || preview
-	// doctor: allow W097
-	v.Head = template.HTML(p.Head) //nolint:gosec
-	return v
+	return shown(v, p, site, preview)
 }
 
-func sentOf(query string) string {
-	q, _ := url.ParseQuery(query)
-	return q.Get("sent")
+func missing(v View, site string) View {
+	return View{Name: v.Name, Menus: v.Menus, Page: v.Page, Preview: v.Preview, Year: v.Year, Canonical: v.Canonical, Sent: v.Sent,
+		Status: http.StatusNotFound, Title: "Not found | " + site, Noindex: true}
+}
+
+func shown(v View, p ContentPage, site string, preview bool) View {
+	return View{Name: v.Name, Menus: v.Menus, Page: v.Page, Preview: v.Preview, Year: v.Year, Status: v.Status, Canonical: v.Canonical, Sent: v.Sent,
+		Title: PageTitle(p, site), Description: p.Description, Image: AsMedia(p.Image).URL, Noindex: p.Noindex || preview,
+		// doctor: allow W097
+		Head: template.HTML(p.Head)} //nolint:gosec
+}
+
+func PageView(name, origin string, req Request, menus Menus, p ContentPage, found, preview bool, year int) View {
+	q, _ := url.ParseQuery(req.Query)
+	return viewOf(name, origin, req.Path, q.Get("sent"), menus, p, found, preview, year)
 }
