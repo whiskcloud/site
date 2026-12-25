@@ -48,20 +48,24 @@ func supervise(ctx context.Context, command func() *exec.Cmd) {
 		if ctx.Err() != nil {
 			return
 		}
-		cmd := command()
-		started := time.Now()
-		cancelled := runUntilDone(ctx, cmd)
-		if cancelled {
-			return
-		}
-		next := failuresAfter(failures, time.Since(started))
-		slog.Warn("content engine: stopped; starting again", "inSeconds", RestartDelay(next).Seconds())
-		waited := waitFor(ctx, RestartDelay(next))
-		if !waited {
+		next, again := runOnce(ctx, command, failures)
+		if !again {
 			return
 		}
 		counts <- next
 	}
+}
+
+func runOnce(ctx context.Context, command func() *exec.Cmd, failures int) (int, bool) {
+	cmd := command()
+	started := time.Now()
+	cancelled := runUntilDone(ctx, cmd)
+	if cancelled {
+		return failures, false
+	}
+	next := failuresAfter(failures, time.Since(started))
+	slog.Warn("content engine: stopped; starting again", "inSeconds", RestartDelay(next).Seconds())
+	return next, waitFor(ctx, RestartDelay(next))
 }
 
 func runUntilDone(ctx context.Context, cmd *exec.Cmd) (cancelled bool) {

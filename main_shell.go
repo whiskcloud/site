@@ -34,7 +34,10 @@ func run() error {
 	if migrates {
 		return migrate(ctx, os.Getenv("DATABASE_URL"))
 	}
+	return serveSite(ctx, cfg)
+}
 
+func serveSite(ctx context.Context, cfg Config) error {
 	at := func(f string) string { return filepath.Join(cfg.Root, f) }
 	key, err := startEditor(ctx, cfg)
 	if err != nil {
@@ -55,9 +58,9 @@ func run() error {
 	if db != nil {
 		defer db.Close()
 	}
-	s := &server{cfg: cfg, site: site, theme: themes, content: content, db: db, editor: editor, engineHere: key != "", robots: robots}
+	s := &server{cfg: cfg, site: site, theme: themes, content: content, db: db, editor: editor, engineHere: given(key), robots: robots}
 
-	slog.Info("listening", "port", cfg.Port, "content", cfg.Content, "engineHere", key != "")
+	slog.Info("listening", "port", cfg.Port, "content", cfg.Content, "engineHere", given(key))
 	return serve(ctx, ":"+cfg.Port, withHealth(s, s.ready))
 }
 
@@ -305,6 +308,10 @@ func (s *server) read(w http.ResponseWriter, r *http.Request, req Request) {
 	w.Header().Set("content-type", "text/html; charset=utf-8")
 	w.Header().Set("cache-control", pick(staff, "private, no-store", "public, max-age=300"))
 	w.WriteHeader(view.Status)
+	send(w, r, body)
+}
+
+func send(w http.ResponseWriter, r *http.Request, body []byte) {
 	switch r.Method {
 	case http.MethodHead:
 	default:

@@ -31,16 +31,16 @@ func (c *HTTPContent) ask(ctx context.Context, a Asker, p string, q url.Values) 
 	}
 	body, err := c.fetch(ctx, to.headers, to.url)
 	if err != nil {
-		old, standsIn := c.kept.Load().published(to.url, now, stale, a.Preview)
-		if standsIn {
-			return old, nil
-		}
-		return nil, err
+		return c.kept.Load().standingIn(to.url, now, a.Preview, err)
 	}
+	return c.answeredNow(a, to.url, body, now), nil
+}
+
+func (c *HTTPContent) answeredNow(a Asker, key string, body []byte, now time.Time) []byte {
 	if !a.Preview {
-		c.keep(to.url, body, now)
+		c.keep(key, body, now)
 	}
-	return body, nil
+	return body
 }
 
 func (c *HTTPContent) keep(key string, body []byte, now time.Time) {

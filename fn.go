@@ -84,3 +84,5 @@ func withMark(query string) string {
 	}
 	return "?" + query
 }
+
+func given(s string) bool { return s != "" }

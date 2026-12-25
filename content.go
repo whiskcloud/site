@@ -260,3 +260,10 @@ func PageTitle(p ContentPage, site string) string {
 }
 
 func anyDoc[T any](T) bool { return true }
+
+func (k Kept) standingIn(key string, now time.Time, preview bool, err error) ([]byte, error) {
+	if old, ok := k.published(key, now, stale, preview); ok {
+		return old, nil
+	}
+	return nil, err
+}
